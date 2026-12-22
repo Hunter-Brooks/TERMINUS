@@ -6,7 +6,59 @@ The full specification is in [docs/doc.md](docs/doc.md).
 
 ## Status
 
-Phase 1 (Foundation) is implemented: a static, text-only layout with placeholder values. Telemetry, transmissions, commands, archives, and persistence are not implemented yet. See section 15 of the [specification](docs/doc.md) for the planned phases.
+Phase 1 (Foundation) is implemented: a static, text-only layout with placeholder values. Telemetry, transmissions, commands, archives, and persistence are not implemented yet.
+
+## Implementation Plan
+
+The full workflow is in [section 15 of the specification](docs/doc.md#15-implementation-workflow). Phases 2 to 6 are planned as follows. Review checkpoints are set after Phases 1, 3, and 6.
+
+### Phase 1: Foundation (done)
+
+1. Implementation plan.
+2. Project structure.
+3. Centralized configuration.
+4. Static text-only Rainmeter layout.
+5. Character alignment and scaling check (alignment verified visually; scaling not yet tested).
+
+### Phase 2: Core Functionality
+
+6. Lua initialization and update coordination.
+7. Cosmetic telemetry.
+8. Character-based progress indicators.
+9. Transmission system.
+10. Transmission formatting and visible history.
+
+### Phase 3: Interaction
+
+11. Command input.
+12. Command parsing and dispatch.
+13. Documented commands.
+14. Clickable text shortcuts.
+15. Nonblocking diagnostic output.
+
+### Phase 4: Discovery
+
+16. Archive records.
+17. Archive discovery.
+18. Hidden commands.
+19. Initial transmission library.
+20. Initial archive library.
+
+### Phase 5: Persistence
+
+21. State serialization and validation.
+22. State restoration.
+23. Offline progression.
+24. Recovery from malformed state.
+
+### Phase 6: Polish and Validation
+
+25. Optional lightweight text animations.
+26. Rainmeter compatibility review.
+27. Performance and edge case review.
+28. Standalone tests where practical.
+29. Documentation.
+30. Review against all acceptance criteria.
 
 ## Requirements
 
