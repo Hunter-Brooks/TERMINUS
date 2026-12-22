@@ -1,0 +1,28 @@
+# Generated persistent state (created at runtime by the skin)
+@Resources/State/
+*.state
+*.state.tmp
+*.state.bak
+
+# Temporary and backup files
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+
+# Runtime logs
+*.log
+Rainmeter.log
+
+# Local development artifacts
+Tests/out/
+.vscode/
+.idea/
+*.code-workspace
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Packaged distributions
+*.rmskin
