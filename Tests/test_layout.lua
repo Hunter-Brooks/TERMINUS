@@ -1,4 +1,4 @@
--- TERMINUS static layout validator (Phase 1).
+-- TERMINUS layout validator (Phases 1-2).
 -- Standalone Lua 5.1. Reads TERMINUS.ini and @Resources/Variables.inc only.
 -- Run from the TERMINUS folder:  lua Tests\test_layout.lua
 -- Exit code 0 = all checks passed, 1 = at least one check failed.
@@ -8,20 +8,13 @@
 -- This is a static check; actual rendering must be verified manually in Rainmeter.
 
 local COLUMNS = 60
-local BAR_CELLS = 20
 
 local ROOT = (arg and arg[0] or ""):match("^(.*)[/\\]Tests[/\\][^/\\]*$") or "."
 local INI_PATH = ROOT .. "/TERMINUS.ini"
 local VARS_PATH = ROOT .. "/@Resources/Variables.inc"
 
-local MODES = {
-  unicode = { fill = 0x2588, empty = 0x2591 },
-  ascii   = { fill = 0x23, empty = 0x2E },
-}
-
 local BOX_KEYS = { "G_BoxTop", "G_Title", "G_Subtitle", "G_BoxBottom",
   "G_SepIntegrity", "G_SepBuffer", "G_SepRule" }
-local BAR_EXPECTED = { G_BarCog = 62, G_BarMem = 24, G_BarStr = 79, G_BarCom = 91 }
 local ALLOWED_METERS = { String = true }
 local LEAD = { [2] = 0xC0, [3] = 0xE0, [4] = 0xF0 }
 local ROW_PATTERN = "^%(%(#LayoutTop#%+(%d+)%*#LineH#%)%*#UIScale#%)$"
@@ -254,7 +247,7 @@ end)
 
 test("all required glyph keys are defined", function()
   local required = { "G_BoxTop", "G_Title", "G_Subtitle", "G_BoxBottom", "G_SepIntegrity",
-    "G_SepBuffer", "G_SepRule", "G_BarCog", "G_BarMem", "G_BarStr", "G_BarCom", "G_Prompt" }
+    "G_SepBuffer", "G_SepRule", "G_Prompt" }
   for _, k in ipairs(required) do
     if active[k] == nil then error("missing " .. k, 0) end
   end
@@ -263,35 +256,12 @@ end)
 -- Glyph composites per mode
 for _, mode in ipairs({ "unicode", "ascii" }) do
   local vars = mode_vars(active, alternate, mode)
-  local m = MODES[mode]
 
   test(mode .. ": box, title, and separator lines are exactly " .. COLUMNS .. " columns", function()
     for _, k in ipairs(BOX_KEYS) do
       local text = vars[k]
       check_allowed(text, mode .. " " .. k)
       eq(#codepoints(text), COLUMNS, mode .. " " .. k .. " width")
-    end
-  end)
-
-  test(mode .. ": telemetry bars have " .. BAR_CELLS .. " cells and match their percentages", function()
-    for k, pct in pairs(BAR_EXPECTED) do
-      local text = vars[k]
-      check_allowed(text, mode .. " " .. k)
-      local open, close = text:find("%[")
-      local _, close_pos = text:find("%]")
-      local inner_start, inner_end = open + 1, close_pos - 1
-      local inner = text:sub(inner_start, inner_end)
-      local cps = codepoints(inner)
-      local fill, empty = 0, 0
-      for _, cp in ipairs(cps) do
-        if cp == m.fill then fill = fill + 1
-        elseif cp == m.empty then empty = empty + 1
-        else error(k .. ": unexpected bar cell U+" .. ("%04X"):format(cp), 0) end
-      end
-      eq(fill + empty, BAR_CELLS, k .. " cell count")
-      eq(fill, math.floor(pct * BAR_CELLS / 100 + 0.5), k .. " filled cells for " .. pct .. "%")
-      local suffix = text:sub(close_pos + 1)
-      eq(suffix, " " .. pct .. "%", k .. " percentage suffix")
     end
   end)
 
@@ -345,6 +315,8 @@ test("every @Inherit reference resolves to an existing section", function()
 end)
 
 test("each meter occupies a unique row (no vertical overlap)", function()
+  -- The three quick controls share one row and are separated by X position. Any other
+  -- shared row is an overlap.
   local rows, count = {}, 0
   for name, sec in pairs(sections) do
     if sec.Meter ~= nil then
@@ -353,12 +325,138 @@ test("each meter occupies a unique row (no vertical overlap)", function()
       local row = y:match(ROW_PATTERN)
       if not row then error(name .. ": Y does not use the layout grid: " .. y, 0) end
       row = tonumber(row)
-      if rows[row] then error(name .. " and " .. rows[row] .. " share row " .. row, 0) end
-      rows[row] = name
+      rows[row] = rows[row] or {}
+      for _, other in ipairs(rows[row]) do
+        if not (name:match("^Quick%u%l+$") and other:match("^Quick%u%l+$")) then
+          error(name .. " and " .. other .. " share row " .. row, 0)
+        end
+        if effective(sections, name, "X") == effective(sections, other, "X") then
+          error(name .. " and " .. other .. " share row " .. row .. " and column", 0)
+        end
+      end
+      rows[row][#rows[row] + 1] = name
       count = count + 1
     end
   end
   if count == 0 then error("no positioned meters", 0) end
+end)
+
+-- Phase 2: configuration, dynamic rows, and script wiring. Bar and telemetry values
+-- are generated at runtime and are covered by Tests/test_logic.lua instead.
+local function num_var(name)
+  local v = active[name]
+  if v == nil then error("missing variable " .. name, 0) end
+  local n = tonumber(v)
+  if not n then error(name .. " is not a number: " .. v, 0) end
+  return n
+end
+
+test("Phase 2 configuration keys are present and within range", function()
+  for _, k in ipairs({ "TelInitCog", "TelInitMem", "TelInitStr", "TelInitCom", "TelMin",
+    "TelMax", "TelMaxStep", "TelInterval", "TelHealthy", "TelDegraded", "BarCells",
+    "BarLabelWidth", "TransmitMin", "TransmitMax", "PersonalChance", "MaxHistory",
+    "RecentExclude", "TranscriptRows" }) do
+    num_var(k)
+  end
+  if active.BarStyle ~= "ascii" and active.BarStyle ~= "unicode" then
+    error("BarStyle must be ascii or unicode", 0)
+  end
+  local min, max = num_var("TelMin"), num_var("TelMax")
+  if min >= max then error("TelMin must be below TelMax", 0) end
+  if num_var("TelHealthy") <= num_var("TelDegraded") then
+    error("TelHealthy must exceed TelDegraded", 0)
+  end
+  for _, k in ipairs({ "TelInitCog", "TelInitMem", "TelInitStr", "TelInitCom" }) do
+    local v = num_var(k)
+    if v < min or v > max then error(k .. " is outside TelMin..TelMax", 0) end
+  end
+  if num_var("TransmitMin") > num_var("TransmitMax") then
+    error("TransmitMin exceeds TransmitMax", 0)
+  end
+  local chance = num_var("PersonalChance")
+  if chance < 0.02 or chance > 0.05 then
+    error("PersonalChance must be within the 2-5% range", 0)
+  end
+  if num_var("BarCells") < 1 then error("BarCells must be positive", 0) end
+  if num_var("BarLabelWidth") < 1 then error("BarLabelWidth must be positive", 0) end
+end)
+
+test("TranscriptRows matches the contiguous Buffer meters in the layout", function()
+  local rows = num_var("TranscriptRows")
+  local total = 0
+  for name in pairs(sections) do
+    if name:match("^Buffer%d%d$") then total = total + 1 end
+  end
+  eq(total, rows, "Buffer meter count")
+  for i = 1, rows do
+    if not sections[string.format("Buffer%02d", i)] then
+      error("missing Buffer" .. string.format("%02d", i), 0)
+    end
+  end
+end)
+
+test("MeasureTerminus points at an existing coordinator script", function()
+  local m = sections.MeasureTerminus
+  if not m then error("missing [MeasureTerminus]", 0) end
+  eq(m.Measure, "Script", "Measure")
+  local rel = (m.ScriptFile or ""):match("^#@#(.+)$")
+  if not rel then error("ScriptFile must start with #@#", 0) end
+  local path = ROOT .. "/@Resources/" .. rel:gsub("\\", "/")
+  local f = io.open(path, "rb")
+  if not f then error("script not found: " .. path, 0) end
+  f:close()
+end)
+
+test("Lua scripts reference only defined Variables.inc keys and palette colours", function()
+  local builtin = { CURRENTPATH = true }
+  for _, file in ipairs({ "Main.lua", "Presentation.lua", "Telemetry.lua", "Transmissions.lua", "Commands.lua" }) do
+    local text = read_file(ROOT .. "/@Resources/Scripts/" .. file)
+    local function require_var(name)
+      if not builtin[name] and active[name] == nil then
+        error(file .. " uses undefined variable " .. name, 0)
+      end
+    end
+    for name in text:gmatch('GetVariable%("([%w_]+)"%)') do require_var(name) end
+    for name in text:gmatch('number_var%("([%w_]+)"') do require_var(name) end
+    for name in text:gmatch('var = "([%w_]+)"') do require_var(name) end
+    for name in text:gmatch('"(Col%w+)"') do require_var(name) end
+  end
+end)
+
+-- Phase 3: command behaviour is covered by Tests/test_logic.lua. Typed input is paused,
+-- so the skin must not contain an InputText measure.
+test("Phase 3 skin has no InputText measure while typed input is paused", function()
+  if sections.MeasureInput then
+    error("[MeasureInput] should be removed while typed input is paused", 0)
+  end
+end)
+
+test("Phase 3 prompt does not toggle input on click and quick controls run whitelisted shortcuts", function()
+  local p = sections.Prompt
+  if not p then error("missing [Prompt]", 0) end
+  if p.LeftMouseUpAction ~= nil then
+    error("Prompt must not have a click action (Stop/Start on click shifts focus)", 0)
+  end
+  for _, name in ipairs({ "QuickStatus", "QuickHelp", "QuickDiagnostic", "QuickPing", "QuickUptime", "QuickClear", "QuickIdentify" }) do
+    local sec = sections[name]
+    if not sec then error("missing [" .. name .. "]", 0) end
+    local action = sec.LeftMouseUpAction or ""
+    local shortcut = name:sub(6):lower()
+    if not action:find("RunShortcut('" .. shortcut .. "')", 1, true) then
+      error(name .. " must call RunShortcut('" .. shortcut .. "')", 0)
+    end
+  end
+  if sections.QuickControls then error("[QuickControls] should be replaced by Quick* meters", 0) end
+  if (sections.Rainmeter.Update or "") ~= "250" then error("Update must be 250 for input response", 0) end
+end)
+
+test("Phase 3 variables are defined and well-formed", function()
+  for _, k in ipairs({ "PromptLabel", "CursorGlyph" }) do
+    if not active[k] or active[k] == "" then error("missing " .. k, 0) end
+    if active[k]:find("#", 1, true) then error(k .. " must not contain #", 0) end
+  end
+  local w = num_var("CharWidth")
+  if w <= 0 or w >= 1 then error("CharWidth must be between 0 and 1", 0) end
 end)
 
 -- Per-meter checks in each mode
