@@ -27,7 +27,7 @@ Only implement the first POC. The remaining phases are provided for architectura
 
 - Prioritize a small, polished, functional experience.
 - Keep the implementation self-contained within Rainmeter.
-- Use Rainmeter INI configuration, native meters, native measures, Lua scripting, and the bundled InputText plugin where appropriate.
+- Use Rainmeter INI configuration, native meters, native measures, Lua scripting, and the native TextEdit meter for typed input where appropriate.
 - Do not require Python, Node.js, external services, API keys, an LLM, or a separate running application.
 - Separate presentation, application logic, configuration, authored content, and persistent state.
 - Favor straightforward, maintainable code over unnecessary abstractions.
@@ -87,7 +87,7 @@ A solid background is permitted for readability.
 
 Use Rainmeter String meters for visible content wherever possible.
 
-Nonvisual measures and the bundled InputText plugin are permitted for functionality.
+Nonvisual measures and one TextEdit meter for the command prompt are permitted for functionality. The TextEdit meter renders only text and a caret; it must not draw a focus border or a background that differs from the skin background.
 
 All borders, separators, ornaments, and progress indicators should be constructed using ASCII or Unicode characters.
 
@@ -404,11 +404,13 @@ Requirements:
 
 ## 6. Command Interface
 
-Implement a functional typed command interface using Rainmeter's bundled InputText plugin and Lua.
+Implement a functional typed command interface using Rainmeter's native TextEdit meter (Rainmeter 5.0 or later) and Lua.
 
-Verify the implementation against supported Rainmeter and InputText syntax.
+Verify the implementation against supported Rainmeter and TextEdit syntax.
 
 Do not assume Rainmeter provides a conventional editable text field.
+
+Revision note: the original specification named the bundled InputText plugin. Rainmeter 5.0 deprecated InputText in favour of the TextEdit meter, and an InputText prototype could not reliably take keyboard focus in this skin, so TextEdit is the required mechanism.
 
 ### 6.1 Command Prompt
 
@@ -418,7 +420,7 @@ Render the prompt as text:
 TERM://> █
 ```
 
-Clicking the prompt should activate the InputText measure.
+Clicking the prompt should focus the TextEdit meter.
 
 Requirements:
 
@@ -802,7 +804,7 @@ Include:
 - Skin metadata.
 - Configuration includes.
 - Script measures.
-- InputText measure.
+- TextEdit meter for the command prompt.
 - String meters.
 - Clickable text actions.
 - Skin lifecycle hooks.
@@ -965,9 +967,9 @@ Users should not need to edit Lua application logic to customize ordinary appear
 
 ## 11. Performance and Compatibility
 
-- Target current Rainmeter versions on Windows.
+- Target current Rainmeter versions on Windows (5.0 or later).
 - Use supported Rainmeter and Lua features.
-- Verify InputText plugin usage against supported syntax.
+- Verify TextEdit meter usage against supported syntax.
 - Avoid busy loops.
 - Avoid blocking delays.
 - Do not spawn external processes.

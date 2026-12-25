@@ -10,11 +10,9 @@ Commands.MAX_INPUT = 40
 -- # [ ] $ quotes or control characters never reaches a Rainmeter bang or the display.
 local ALLOWED_PATTERN = "^[%w %-%._:/]*$"
 
--- Commands that the quick-control shortcuts may run.
-Commands.SHORTCUTS = {
-  status = true, help = true, clear = true,
-  diagnostic = true, identify = true, ping = true, uptime = true,
-}
+-- Commands that the quick-control shortcuts may run. Matches the [STATUS] [HELP] [CLEAR]
+-- controls; archive is added in Phase 4.
+Commands.SHORTCUTS = { status = true, help = true, clear = true }
 
 -- Labels for telemetry values, in the same order as the coordinator's metrics.
 Commands.STATUS_LABELS = {

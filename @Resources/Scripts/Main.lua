@@ -49,11 +49,6 @@ local function render_history(app)
   end
 end
 
--- Draws the prompt label. Typed input is paused, so no text follows the label.
-local function render_prompt(app)
-  set_meter(app, "Prompt", SKIN:GetVariable("PromptLabel") .. " ", "ColPrimary")
-end
-
 -- Adds one entry to the buffer.
 local function add_entry(app, category, text, now)
   app.Transmissions.append(app.transmissions, category, text, now)
@@ -71,7 +66,7 @@ end
 -- Applies one command result: echo, optional clear, immediate lines, then timed lines.
 local function apply_result(app, result, now)
   if result.echo then
-    add_entry(app, "USR", "TERM://> " .. result.echo, now)
+    add_entry(app, "USR", SKIN:GetVariable("PromptLabel") .. " " .. result.echo, now)
   end
   if result.clear then
     app.Transmissions.clear_history(app.transmissions)
@@ -120,6 +115,7 @@ local function initialize_app()
   local Transmissions = dofile(ROOT .. "Scripts\\Transmissions.lua")
   local Commands = dofile(ROOT .. "Scripts\\Commands.lua")
   local messages = dofile(ROOT .. "Data\\Messages.lua")
+  Commands.MAX_INPUT = number_var("InputMaxLength", Commands.MAX_INPUT)
 
   local now = os.time()
   local metrics = {}
@@ -176,7 +172,6 @@ local function update_app()
   release_pending(App, now)
 
   render_telemetry(App)
-  render_prompt(App)
   if App.historyVersion ~= App.transmissions.version then
     App.historyVersion = App.transmissions.version
     render_history(App)
@@ -195,6 +190,18 @@ function RunShortcut(name)
     return
   end
   run_command(App, name)
+end
+
+-- Called by the PromptInput meter on Enter. The typed text arrives in the PromptText
+-- variable, so it is never part of the Lua command string. It is cleared after reading so
+-- a stale value cannot be resubmitted. Commands.submit validates it before use.
+function SubmitInput()
+  if App == nil then
+    return
+  end
+  local raw = SKIN:GetVariable("PromptText") or ""
+  SKIN:Bang("!SetVariable", "PromptText", "")
+  run_command(App, raw)
 end
 
 function Initialize()

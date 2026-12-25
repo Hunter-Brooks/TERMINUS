@@ -618,9 +618,12 @@ test("commands: identify returns the identification lines", function()
   eq(#result.lines, 5, "line count")
 end)
 
-test("commands: shortcuts allow every documented command and no others", function()
-  for _, name in ipairs({ "status", "help", "clear", "diagnostic", "identify", "ping", "uptime" }) do
+test("commands: shortcuts allow only the quick-control commands", function()
+  for _, name in ipairs({ "status", "help", "clear" }) do
     is_true(Commands.SHORTCUTS[name], name)
+  end
+  for _, name in ipairs({ "diagnostic", "identify", "ping", "uptime" }) do
+    eq(Commands.SHORTCUTS[name], nil, name .. " has no quick control")
   end
   eq(Commands.SHORTCUTS.archive, nil, "archive is not a shortcut yet")
 end)

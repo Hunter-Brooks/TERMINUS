@@ -1,4 +1,4 @@
--- TERMINUS layout validator (Phases 1-2).
+-- TERMINUS layout validator (Phases 1-3).
 -- Standalone Lua 5.1. Reads TERMINUS.ini and @Resources/Variables.inc only.
 -- Run from the TERMINUS folder:  lua Tests\test_layout.lua
 -- Exit code 0 = all checks passed, 1 = at least one check failed.
@@ -16,6 +16,12 @@ local VARS_PATH = ROOT .. "/@Resources/Variables.inc"
 local BOX_KEYS = { "G_BoxTop", "G_Title", "G_Subtitle", "G_BoxBottom",
   "G_SepIntegrity", "G_SepBuffer", "G_SepRule" }
 local ALLOWED_METERS = { String = true }
+-- The one TextEdit meter that provides typed input (Rainmeter 5.0+).
+local INPUT_METER = "PromptInput"
+-- Sections allowed to share a layout row with each other (separated by X).
+local ROW_SHARE_GROUPS = {
+  { Prompt = true, [INPUT_METER] = true },
+}
 local LEAD = { [2] = 0xC0, [3] = 0xE0, [4] = 0xF0 }
 local ROW_PATTERN = "^%(%(#LayoutTop#%+(%d+)%*#LineH#%)%*#UIScale#%)$"
 
@@ -247,7 +253,7 @@ end)
 
 test("all required glyph keys are defined", function()
   local required = { "G_BoxTop", "G_Title", "G_Subtitle", "G_BoxBottom", "G_SepIntegrity",
-    "G_SepBuffer", "G_SepRule", "G_Prompt" }
+    "G_SepBuffer", "G_SepRule" }
   for _, k in ipairs(required) do
     if active[k] == nil then error("missing " .. k, 0) end
   end
@@ -269,7 +275,8 @@ for _, mode in ipairs({ "unicode", "ascii" }) do
     for k in pairs(vars) do
       if k:match("^G_") then check_allowed(vars[k], mode .. " " .. k) end
     end
-    local prompt = vars.G_Prompt
+    local prompt = vars.PromptLabel .. " " .. vars.CursorGlyph
+    check_allowed(prompt, mode .. " prompt")
     if #codepoints(prompt) > COLUMNS then error("prompt exceeds " .. COLUMNS .. " columns", 0) end
   end)
 end
@@ -287,12 +294,14 @@ test("[Rainmeter] enables SyntaxVersion=2 and includes Variables.inc", function(
   f:close()
 end)
 
-test("every meter is a String meter (no graphical meter types)", function()
+test("every meter is a String meter, except the single TextEdit input", function()
   local count = 0
   for name, sec in pairs(sections) do
     if sec.Meter ~= nil then
       count = count + 1
-      if not ALLOWED_METERS[sec.Meter] then
+      if name == INPUT_METER then
+        eq(sec.Meter, "TextEdit", name .. " type")
+      elseif not ALLOWED_METERS[sec.Meter] then
         error(name .. ": disallowed meter type " .. tostring(sec.Meter), 0)
       end
     end
@@ -314,9 +323,17 @@ test("every @Inherit reference resolves to an existing section", function()
   end
 end)
 
+local function may_share_row(a, b)
+  if a:match("^Quick%u%l+$") and b:match("^Quick%u%l+$") then return true end
+  for _, group in ipairs(ROW_SHARE_GROUPS) do
+    if group[a] and group[b] then return true end
+  end
+  return false
+end
+
 test("each meter occupies a unique row (no vertical overlap)", function()
-  -- The three quick controls share one row and are separated by X position. Any other
-  -- shared row is an overlap.
+  -- The quick controls share rows and the prompt label shares its row with the input
+  -- field; both are separated by X position. Any other shared row is an overlap.
   local rows, count = {}, 0
   for name, sec in pairs(sections) do
     if sec.Meter ~= nil then
@@ -327,7 +344,7 @@ test("each meter occupies a unique row (no vertical overlap)", function()
       row = tonumber(row)
       rows[row] = rows[row] or {}
       for _, other in ipairs(rows[row]) do
-        if not (name:match("^Quick%u%l+$") and other:match("^Quick%u%l+$")) then
+        if not may_share_row(name, other) then
           error(name .. " and " .. other .. " share row " .. row, 0)
         end
         if effective(sections, name, "X") == effective(sections, other, "X") then
@@ -423,30 +440,99 @@ test("Lua scripts reference only defined Variables.inc keys and palette colours"
   end
 end)
 
--- Phase 3: command behaviour is covered by Tests/test_logic.lua. Typed input is paused,
--- so the skin must not contain an InputText measure.
-test("Phase 3 skin has no InputText measure while typed input is paused", function()
-  if sections.MeasureInput then
-    error("[MeasureInput] should be removed while typed input is paused", 0)
+-- Phase 3: command behaviour is covered by Tests/test_logic.lua. These checks cover the
+-- wiring between the TextEdit input, the skin variable it writes, and the Lua entry point.
+test("Phase 3 skin uses the TextEdit meter and no deprecated InputText measure", function()
+  for name, sec in pairs(sections) do
+    if sec.Measure == "InputText" or (sec.Plugin or ""):match("InputText") then
+      error("[" .. name .. "] uses the deprecated InputText measure", 0)
+    end
+  end
+  local input = sections[INPUT_METER]
+  if not input then error("missing [" .. INPUT_METER .. "]", 0) end
+  eq(input.Meter, "TextEdit", "Meter")
+  if input.Multiline == "1" then error("input must be single line", 0) end
+  if input.SubmitOnEnter == "0" then error("Enter must submit the input", 0) end
+  eq(input.MaxLength, "#InputMaxLength#", "MaxLength")
+  if input.Text ~= nil then error("TextEdit does not support Text", 0) end
+  if not (input.W and input.H) then error("input needs a fixed W and H so the skin does not resize", 0) end
+end)
+
+test("Phase 3 submit passes typed text through PromptText, never into the Lua command", function()
+  local input = sections[INPUT_METER]
+  local submit = input.OnSubmitAction or ""
+  if not submit:find('[!SetVariable PromptText """[$Input]"""]', 1, true) then
+    error("OnSubmitAction must set PromptText from [$Input] with triple quotes", 0)
+  end
+  if not submit:find('[!CommandMeasure MeasureTerminus "SubmitInput()"]', 1, true) then
+    error("OnSubmitAction must call SubmitInput() with no arguments", 0)
+  end
+  for cmd in submit:gmatch("!CommandMeasure%s+MeasureTerminus%s+(%b\"\")") do
+    if cmd:find("$Input", 1, true) or cmd:find("#PromptText#", 1, true) then
+      error("typed text must not be interpolated into the Lua command string", 0)
+    end
+  end
+  local set_pos = submit:find("!SetVariable PromptText", 1, true)
+  local call_pos = submit:find("SubmitInput()", 1, true)
+  if set_pos > call_pos then error("PromptText must be set before SubmitInput() runs", 0) end
+  if not submit:find("[!TextEdit:Clear]", 1, true) then
+    error("OnSubmitAction must clear the field after submitting", 0)
+  end
+  local dismiss = input.OnDismissAction or ""
+  if not dismiss:find("[!TextEdit:Clear]", 1, true) then
+    error("OnDismissAction must discard the typed text", 0)
+  end
+  local main = read_file(ROOT .. "/@Resources/Scripts/Main.lua")
+  if not main:find("function SubmitInput()", 1, true) then
+    error("Main.lua must define SubmitInput()", 0)
+  end
+  if not main:find('GetVariable("PromptText")', 1, true) then
+    error("SubmitInput must read PromptText", 0)
+  end
+  for _, file in ipairs({ "Main.lua", "Commands.lua" }) do
+    local text = read_file(ROOT .. "/@Resources/Scripts/" .. file)
+    if text:find("loadstring", 1, true) or text:find("%f[%w]load%s*%(") or text:find("os%.execute") then
+      error(file .. " must not evaluate strings or run processes", 0)
+    end
   end
 end)
 
-test("Phase 3 prompt does not toggle input on click and quick controls run whitelisted shortcuts", function()
+test("Phase 3 prompt click focuses the input and quick controls run whitelisted shortcuts", function()
   local p = sections.Prompt
   if not p then error("missing [Prompt]", 0) end
-  if p.LeftMouseUpAction ~= nil then
-    error("Prompt must not have a click action (Stop/Start on click shifts focus)", 0)
-  end
-  for _, name in ipairs({ "QuickStatus", "QuickHelp", "QuickDiagnostic", "QuickPing", "QuickUptime", "QuickClear", "QuickIdentify" }) do
+  eq(p.Text, "#PromptLabel#", "Prompt text")
+  eq(p.LeftMouseUpAction, "[!TextEdit:Focus " .. INPUT_METER .. "]", "Prompt click")
+  local label_cols = #codepoints(active.PromptLabel) + 1
+  eq(num_var("PromptCols"), label_cols, "PromptCols must equal the label width plus one space;")
+  -- Design: [STATUS]  [ARCHIVE]  [HELP]  [CLEAR] on one row, two spaces apart.
+  local order = { "QuickStatus", "QuickArchive", "QuickHelp", "QuickClear" }
+  local allowed_quick = {}
+  for _, name in ipairs(order) do allowed_quick[name] = true end
+  local col = 0
+  for _, name in ipairs(order) do
     local sec = sections[name]
     if not sec then error("missing [" .. name .. "]", 0) end
-    local action = sec.LeftMouseUpAction or ""
-    local shortcut = name:sub(6):lower()
-    if not action:find("RunShortcut('" .. shortcut .. "')", 1, true) then
-      error(name .. " must call RunShortcut('" .. shortcut .. "')", 0)
+    local x = tonumber((sec.X or ""):match("^%(%(#Margin#%+(%d+)%*#CharWidth#%*#FontSize#%)%*#UIScale#%)$"))
+    if not x then error(name .. ": X must use the CharWidth column formula", 0) end
+    eq(x, col, name .. " column")
+    eq(sec.Y, "((#LayoutTop#+32*#LineH#)*#UIScale#)", name .. " row")
+    col = col + #sec.Text + 2
+    local action = sec.LeftMouseUpAction
+    if name == "QuickArchive" then
+      if action ~= nil then error("QuickArchive must have no action until Phase 4", 0) end
+      eq(sec.FontColor, "#ColMuted#", "QuickArchive colour")
+    else
+      local shortcut = name:sub(6):lower()
+      if not (action or ""):find("RunShortcut('" .. shortcut .. "')", 1, true) then
+        error(name .. " must call RunShortcut('" .. shortcut .. "')", 0)
+      end
     end
   end
-  if sections.QuickControls then error("[QuickControls] should be replaced by Quick* meters", 0) end
+  for name, sec in pairs(sections) do
+    if name:match("^Quick") and sec.Meter and not allowed_quick[name] then
+      error("unexpected quick control [" .. name .. "]", 0)
+    end
+  end
   if (sections.Rainmeter.Update or "") ~= "250" then error("Update must be 250 for input response", 0) end
 end)
 
@@ -457,6 +543,12 @@ test("Phase 3 variables are defined and well-formed", function()
   end
   local w = num_var("CharWidth")
   if w <= 0 or w >= 1 then error("CharWidth must be between 0 and 1", 0) end
+  local max = num_var("InputMaxLength")
+  if max < 1 or max + num_var("PromptCols") > COLUMNS then
+    error("InputMaxLength must fit on the prompt row", 0)
+  end
+  if active.PromptText == nil then error("PromptText runtime slot must be declared", 0) end
+  if active.PromptText ~= "" then error("PromptText must start empty", 0) end
 end)
 
 -- Per-meter checks in each mode
