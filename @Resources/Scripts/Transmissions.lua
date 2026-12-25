@@ -47,6 +47,9 @@ function Transmissions.validate(messages)
     if m.cooldown ~= nil and (type(m.cooldown) ~= "number" or m.cooldown < 0) then
       error(label .. ": cooldown must be a number >= 0", 0)
     end
+    if m.discovers ~= nil and (type(m.discovers) ~= "string" or not m.discovers:match("^ARC%-%d%d%d$")) then
+      error(label .. ": discovers must be an archive id like ARC-001", 0)
+    end
   end
   return true
 end
@@ -145,6 +148,7 @@ function Transmissions.record(state, m, now)
     category = m.category,
     text = m.text,
     id = m.id,
+    discovers = m.discovers,
   }
   while #state.history > state.config.maxHistory do
     table.remove(state.history, 1)

@@ -84,8 +84,8 @@ local function apply_result(app, result, now)
   app.dirty = true
 end
 
--- Snapshot of the state that commands read. Values are copied so commands cannot change
--- telemetry.
+-- Snapshot of the state that commands read. Telemetry values are copied so commands
+-- cannot change them; the archive state is shared so commands can unlock records.
 local function command_context(app, now)
   local metrics = {}
   for i, metric in ipairs(app.telemetry.metrics) do
@@ -95,10 +95,18 @@ local function command_context(app, now)
     now = now,
     startedAt = app.startedAt,
     metrics = metrics,
+    archives = app.archives,
     statusOf = function(value)
       return app.Telemetry.status(value, app.telemetryConfig)
     end,
   }
+end
+
+-- A transmission flagged with `discovers` unlocks its record the first time it is shown.
+local function announce_discovery(app, id, now)
+  if app.Archives.discover(app.archives, id) then
+    add_entry(app, "MEM", "Archive record recovered: " .. id .. ". Use ARCHIVE.", now)
+  end
 end
 
 local function run_command(app, raw)
@@ -114,8 +122,14 @@ local function initialize_app()
   local Telemetry = dofile(ROOT .. "Scripts\\Telemetry.lua")
   local Transmissions = dofile(ROOT .. "Scripts\\Transmissions.lua")
   local Commands = dofile(ROOT .. "Scripts\\Commands.lua")
+  local Archives = dofile(ROOT .. "Scripts\\Archives.lua")
   local messages = dofile(ROOT .. "Data\\Messages.lua")
+  local archiveRecords = dofile(ROOT .. "Data\\Archives.lua")
+  local definitions = dofile(ROOT .. "Data\\CommandDefinitions.lua")
   Commands.MAX_INPUT = number_var("InputMaxLength", Commands.MAX_INPUT)
+
+  local archives = Archives.new(archiveRecords)
+  Commands.configure(definitions, Archives, archives.byId)
 
   local now = os.time()
   local metrics = {}
@@ -128,6 +142,8 @@ local function initialize_app()
     Telemetry = Telemetry,
     Transmissions = Transmissions,
     Commands = Commands,
+    Archives = Archives,
+    archives = archives,
     startedAt = now,
     pending = {},
     barStyle = Presentation.BAR_STYLES[SKIN:GetVariable("BarStyle")] or Presentation.BAR_STYLES.ascii,
@@ -168,7 +184,10 @@ local function update_app()
 
   local now = os.time()
   App.Telemetry.tick(App.telemetry, now)
-  App.Transmissions.tick(App.transmissions, now)
+  local shown = App.Transmissions.tick(App.transmissions, now)
+  if shown and shown.discovers then
+    announce_discovery(App, shown.discovers, now)
+  end
   release_pending(App, now)
 
   render_telemetry(App)

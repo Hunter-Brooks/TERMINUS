@@ -52,8 +52,10 @@ function Presentation.telemetry_line(label, percent, cells, style, labelWidth)
 end
 
 -- Splits text into lines of at most `width` characters at word boundaries.
+-- Text that already fits is returned unchanged, so aligned columns keep their spacing.
 -- Words longer than `width` are hard-split. Always returns at least one line.
 function Presentation.wrap(text, width)
+  if #text <= width then return { text } end
   local lines = {}
   local line = ""
   for word in text:gmatch("%S+") do

@@ -6,7 +6,9 @@ The full specification is in [docs/doc.md](docs/doc.md).
 
 ## Status
 
-Phases 1 to 3 are implemented and closed. Phase 3 review checkpoint (24 Dec 2026): the command parser and the documented commands (help, status, diagnostic, identify, ping, uptime, clear), the clickable quick controls (`[STATUS]  [ARCHIVE]  [HELP]  [CLEAR]` on one row, as in the specification; `[ARCHIVE]` is a muted, inert placeholder until Phase 4), timed diagnostic output, and typed input are in place, covered by tests, and confirmed live in Rainmeter 5.0: click to type, Enter runs and clears, click-away cancels, unknown commands and bad arguments produce readable errors, and diagnostic output arrives one line at a time while telemetry and transmissions keep updating. Typed input uses Rainmeter's native `TextEdit` meter (Rainmeter 5.0 or later), which replaced an earlier InputText attempt that could not take keyboard focus; Rainmeter 5.0 has since deprecated InputText. Typed text reaches Lua through a skin variable, never as part of the Lua command, and is validated against a character whitelist before use; the validator fails if that wiring changes. Of the Commands acceptance criteria in [section 12](docs/doc.md#12-testing-and-acceptance-criteria), all are met except "Clear removes visible history without resetting persistent progression", which cannot be observed until Phase 5 adds persistence (clear currently touches only the visible buffer). Telemetry values and transmissions are kept in memory and reset when the skin loads. Archives, the archive command, and the [ARCHIVE] action are Phase 4. Persistence is deferred to Phase 5 by approval. Uptime counts from this skin load only. Other acceptance items not yet observed are carried into the Phase 6 review against all acceptance criteria.
+Phases 1 to 3 are implemented and closed; see the Phase 3 review checkpoint below. Phase 4 is implemented and confirmed live in Rainmeter 5.0 (25 Dec 2026): ten authored archive records in `@Resources/Data/Archives.lua` (three readable at start, three unlocked by rare one-time transmissions, four by hidden commands), the `archive` and `read <id>` commands, the live `[ARCHIVE]` quick control, four hidden commands defined in `@Resources/Data/CommandDefinitions.lua` (`recall`, `origin`, `administrator`, `sector <n>`) that run through the same dispatcher and are excluded from `help`, and a transmission library of 69 messages with clues for each hidden command. Records stream into the buffer one line per second after their header, like `diagnostic`, because a full record is longer than the nine visible rows. Discovery state is held in memory and resets when the skin loads until Phase 5 adds persistence; the Archives acceptance item "Archive discoveries persist across restarts" is carried to Phase 5.
+
+Phase 3 review checkpoint (24 Dec 2026): the command parser and the documented commands (help, status, diagnostic, identify, ping, uptime, clear), the clickable quick controls (`[STATUS]  [ARCHIVE]  [HELP]  [CLEAR]` on one row, as in the specification), timed diagnostic output, and typed input are in place, covered by tests, and confirmed live in Rainmeter 5.0: click to type, Enter runs and clears, click-away cancels, unknown commands and bad arguments produce readable errors, and diagnostic output arrives one line at a time while telemetry and transmissions keep updating. Typed input uses Rainmeter's native `TextEdit` meter (Rainmeter 5.0 or later), which replaced an earlier InputText attempt that could not take keyboard focus; Rainmeter 5.0 has since deprecated InputText. Typed text reaches Lua through a skin variable, never as part of the Lua command, and is validated against a character whitelist before use; the validator fails if that wiring changes. Of the Commands acceptance criteria in [section 12](docs/doc.md#12-testing-and-acceptance-criteria), all are met except "Clear removes visible history without resetting persistent progression", which cannot be observed until Phase 5 adds persistence (clear currently touches only the visible buffer). Telemetry values and transmissions are kept in memory and reset when the skin loads. Persistence is deferred to Phase 5 by approval. Uptime counts from this skin load only. Other acceptance items not yet observed are carried into the Phase 6 review against all acceptance criteria.
 
 ## Implementation Plan
 
@@ -36,7 +38,7 @@ The full workflow is in [section 15 of the specification](docs/doc.md#15-impleme
 14. Clickable text shortcuts.
 15. Nonblocking diagnostic output.
 
-### Phase 4: Discovery
+### Phase 4: Discovery (done; confirmed live)
 
 16. Archive records.
 17. Archive discovery.
@@ -133,7 +135,7 @@ lua Tests\test_logic.lua
 
 `test_layout.lua` checks glyph widths (60 columns), INI structure and `@Inherit` references, Phase 2 configuration ranges, that `Buffer` meters match `TranscriptRows`, that every Lua variable reference exists, UTF-8 BOM, text contrast, and the Phase 3 input wiring: the prompt uses a single `TextEdit` meter, typed text is passed to Lua through the `PromptText` variable rather than inside the Lua command string, and the scripts never evaluate strings or spawn processes.
 
-`test_logic.lua` checks bar rendering, telemetry bounds and schedule, status thresholds, weighted selection, the 2-5% personal share, cooldown and one-time rules, recent exclusion, history bounds, text wrapping, and command parsing, validation, dispatch, and timed output. It uses seeded random values, so results are repeatable.
+`test_logic.lua` checks bar rendering, telemetry bounds and schedule, status thresholds, weighted selection, the 2-5% personal share, cooldown and one-time rules, recent exclusion, history bounds, text wrapping, command parsing, validation, dispatch, and timed output, and the Phase 4 content: archive validation and discovery, `archive` and `read` behaviour, hidden-command dispatch and unlocks, that every locked record has exactly one unlock path, that every hidden command is clued in a transmission or record, and that the library has at least 60 messages. It uses seeded random values, so results are repeatable.
 
 Neither test renders the skin. Visual checks are manual.
 
@@ -151,28 +153,36 @@ Neither test renders the skin. Visual checks are manual.
 - `STATUS extra` (arguments) and `bogus` (unknown command) produce readable `ERR` rows; `"quoted"` or `#hash#` input is rejected as invalid characters, and nothing else happens.
 - Clicking elsewhere cancels and clears the field without running anything.
 - `diagnostic` prints one line per second while telemetry and transmissions keep updating.
-- The quick controls still work while the field is focused, and `[ARCHIVE]` does nothing yet.
+- The quick controls still work while the field is focused.
+- `[ARCHIVE]` and `archive` list three records in aligned ID / CLASS / TITLE columns; `read 1`, `read arc-001`, and `READ ARC-001` all show the header at once and then stream the body one line per second, ending with the END RECORD rule.
+- `read`, `read xyz`, `read 999`, and `read 8` each give a distinct readable `ERR` row; `read 8` says the record is not recovered.
+- `recall` unlocks ARC-008 with a notice, a second `recall` says it is already indexed, and `read 8` now works and ends with an integrity warning. `sector 014` and `sector 14` unlock ARC-006; `sector 022` answers without unlocking; `sector` alone asks for an argument.
+- `help` does not list recall, origin, administrator, or sector.
+- Over a long session, `[MEM]` or `[COM]` rows reading "Archive record recovered: ARC-0xx. Use ARCHIVE." appear at most once each for ARC-004, ARC-009, and ARC-010.
 
 ## Project layout
 
 ```
-TERMINUS.ini                       Rainmeter skin: layout and meters
-@Resources/Variables.inc           Appearance, glyph, and input configuration
-@Resources/Scripts/Main.lua        Coordinator: Rainmeter entry points and meter updates
-@Resources/Scripts/Commands.lua    Command parsing, validation, registry, timed output
-@Resources/Scripts/Telemetry.lua   Cosmetic telemetry drift and status thresholds
-@Resources/Scripts/Transmissions.lua  Transmission selection and history
-@Resources/Scripts/Presentation.lua   Bars, row formatting, and wrapping
-@Resources/Data/Messages.lua       Authored transmission library
-Tests/test_layout.lua              Standalone static validator (Lua 5.1)
-Tests/test_logic.lua               Standalone logic tests (Lua 5.1)
-docs/doc.md                        Project specification
-.gitignore                         Excludes runtime state, logs, and test output
+TERMINUS.ini                             Rainmeter skin: layout and meters
+@Resources/Variables.inc                 Appearance, glyph, and input configuration
+@Resources/Scripts/Main.lua              Coordinator: Rainmeter entry points and meter updates
+@Resources/Scripts/Commands.lua          Command parsing, validation, dispatch, timed output
+@Resources/Scripts/Archives.lua          Archive validation, discovery state, record rendering
+@Resources/Scripts/Telemetry.lua         Cosmetic telemetry drift and status thresholds
+@Resources/Scripts/Transmissions.lua     Transmission selection and history
+@Resources/Scripts/Presentation.lua      Bars, row formatting, and wrapping
+@Resources/Data/Messages.lua             Authored transmission library
+@Resources/Data/Archives.lua             Authored archive records
+@Resources/Data/CommandDefinitions.lua   Command metadata and hidden commands
+Tests/test_layout.lua                    Standalone static validator (Lua 5.1)
+Tests/test_logic.lua                     Standalone logic tests (Lua 5.1)
+docs/doc.md                              Project specification
+.gitignore                               Excludes runtime state, logs, and test output
 ```
 
 ## Known limitations
 
-- Phases 1 to 3 only. There are no archives, hidden commands, or saved state; telemetry and transmission history reset on load, and `clear` affects only the visible buffer.
+- Phases 1 to 4 only. There is no saved state: telemetry, transmission history, and archive discoveries reset on load, and `clear` affects only the visible buffer.
 - Typed input needs Rainmeter 5.0 or later. On 4.5 the skin loads but the prompt row shows no input field.
 - Alignment assumes Consolas. Other fonts may misalign the box and block characters.
 - The automated tests check the files, not the rendered output. Rendering is verified manually.
@@ -180,4 +190,4 @@ docs/doc.md                        Project specification
 
 ## Contributing
 
-Phases 1 to 3 are implemented. Work on later phases should follow the order in section 15 of the [specification](docs/doc.md).
+Phases 1 to 4 are implemented. Work on later phases should follow the order in section 15 of the [specification](docs/doc.md). To add content without touching logic: transmissions go in `Data/Messages.lua`, archive records in `Data/Archives.lua`, and hidden commands or help text in `Data/CommandDefinitions.lua`; `lua Tests\test_logic.lua` validates all three.

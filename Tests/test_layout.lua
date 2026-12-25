@@ -426,7 +426,7 @@ end)
 
 test("Lua scripts reference only defined Variables.inc keys and palette colours", function()
   local builtin = { CURRENTPATH = true }
-  for _, file in ipairs({ "Main.lua", "Presentation.lua", "Telemetry.lua", "Transmissions.lua", "Commands.lua" }) do
+  for _, file in ipairs({ "Main.lua", "Presentation.lua", "Telemetry.lua", "Transmissions.lua", "Commands.lua", "Archives.lua" }) do
     local text = read_file(ROOT .. "/@Resources/Scripts/" .. file)
     local function require_var(name)
       if not builtin[name] and active[name] == nil then
@@ -489,7 +489,7 @@ test("Phase 3 submit passes typed text through PromptText, never into the Lua co
   if not main:find('GetVariable("PromptText")', 1, true) then
     error("SubmitInput must read PromptText", 0)
   end
-  for _, file in ipairs({ "Main.lua", "Commands.lua" }) do
+  for _, file in ipairs({ "Main.lua", "Commands.lua", "Archives.lua" }) do
     local text = read_file(ROOT .. "/@Resources/Scripts/" .. file)
     if text:find("loadstring", 1, true) or text:find("%f[%w]load%s*%(") or text:find("os%.execute") then
       error(file .. " must not evaluate strings or run processes", 0)
@@ -517,15 +517,10 @@ test("Phase 3 prompt click focuses the input and quick controls run whitelisted 
     eq(x, col, name .. " column")
     eq(sec.Y, "((#LayoutTop#+32*#LineH#)*#UIScale#)", name .. " row")
     col = col + #sec.Text + 2
-    local action = sec.LeftMouseUpAction
-    if name == "QuickArchive" then
-      if action ~= nil then error("QuickArchive must have no action until Phase 4", 0) end
-      eq(sec.FontColor, "#ColMuted#", "QuickArchive colour")
-    else
-      local shortcut = name:sub(6):lower()
-      if not (action or ""):find("RunShortcut('" .. shortcut .. "')", 1, true) then
-        error(name .. " must call RunShortcut('" .. shortcut .. "')", 0)
-      end
+    local action = sec.LeftMouseUpAction or ""
+    local shortcut = name:sub(6):lower()
+    if not action:find("RunShortcut('" .. shortcut .. "')", 1, true) then
+      error(name .. " must call RunShortcut('" .. shortcut .. "')", 0)
     end
   end
   for name, sec in pairs(sections) do

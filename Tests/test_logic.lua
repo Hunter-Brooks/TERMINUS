@@ -1,4 +1,4 @@
--- TERMINUS logic tests (Phase 2). Standalone Lua 5.1. No Rainmeter required.
+-- TERMINUS logic tests (Phases 2-4). Standalone Lua 5.1. No Rainmeter required.
 -- Run from the TERMINUS folder:  lua Tests\test_logic.lua
 -- Exit code 0 = all checks passed, 1 = at least one check failed.
 -- Randomness uses seeded generators so every run is repeatable.
@@ -11,7 +11,17 @@ local Presentation = dofile(SCRIPTS .. "Presentation.lua")
 local Telemetry = dofile(SCRIPTS .. "Telemetry.lua")
 local Transmissions = dofile(SCRIPTS .. "Transmissions.lua")
 local Commands = dofile(SCRIPTS .. "Commands.lua")
+local Archives = dofile(SCRIPTS .. "Archives.lua")
 local messages = dofile(DATA .. "Messages.lua")
+local archiveRecords = dofile(DATA .. "Archives.lua")
+local definitions = dofile(DATA .. "CommandDefinitions.lua")
+
+local function archive_ids()
+  local ids = {}
+  for _, r in ipairs(archiveRecords) do ids[r.id] = true end
+  return ids
+end
+Commands.configure(definitions, Archives, archive_ids())
 
 local ASCII = Presentation.BAR_STYLES.ascii
 local UNICODE = Presentation.BAR_STYLES.unicode
@@ -127,6 +137,13 @@ test("wrap: empty text returns one empty line", function()
   local lines = Presentation.wrap("", 45)
   eq(#lines, 1)
   eq(lines[1], "")
+end)
+
+test("wrap: text that fits keeps its internal spacing for aligned columns", function()
+  local text = "ARC-001  PUBLIC     Administration Protocols"
+  local lines = Presentation.wrap(text, 45)
+  eq(#lines, 1)
+  eq(lines[1], text)
 end)
 
 test("wrap: lines respect the width and no words are lost", function()
@@ -466,6 +483,7 @@ end)
 -- ---------------------------------------------------------------- Commands
 
 -- Context for command tests. values are the four telemetry percentages in display order.
+-- Each context gets a fresh archive state so discovery in one test cannot leak.
 local function ctx_for(values, now, startedAt)
   local metrics = {}
   for i, v in ipairs(values) do metrics[i] = { value = v } end
@@ -473,6 +491,7 @@ local function ctx_for(values, now, startedAt)
     now = now or 1000,
     startedAt = startedAt or 0,
     metrics = metrics,
+    archives = Archives.new(archiveRecords),
     statusOf = function(v)
       if v >= 60 then return "healthy" end
       if v >= 30 then return "degraded" end
@@ -570,16 +589,15 @@ test("commands: unknown command is echoed and reports a readable error", functio
   eq(result.lines[1].text, "UNKNOWN COMMAND: FROBNICATE. TYPE HELP.", "message")
 end)
 
-test("commands: a Phase 4 command is not yet available", function()
-  local result = Commands.submit("archive", ctx_for(HEALTHY))
-  eq(result.lines[1].text, "UNKNOWN COMMAND: ARCHIVE. TYPE HELP.", "archive deferred")
-end)
-
-test("commands: help lists exactly the documented commands", function()
+test("commands: help lists exactly the documented commands and no hidden ones", function()
   local result = Commands.submit("help", ctx_for(HEALTHY))
   local joined = texts(result.lines)
-  for _, name in ipairs({ "HELP", "STATUS", "DIAGNOSTIC", "IDENTIFY", "PING", "UPTIME", "CLEAR" }) do
+  for _, name in ipairs({ "HELP", "STATUS", "DIAGNOSTIC", "IDENTIFY", "ARCHIVE", "READ", "PING", "UPTIME", "CLEAR" }) do
     is_true(joined:find(name, 1, true) ~= nil, "missing " .. name)
+  end
+  eq(#result.lines, 1 + #definitions.documented, "one row per documented command")
+  for _, h in ipairs(definitions.hidden) do
+    is_true(joined:find("\n" .. h.name:upper(), 1, true) == nil, h.name .. " must be hidden")
   end
 end)
 
@@ -619,13 +637,295 @@ test("commands: identify returns the identification lines", function()
 end)
 
 test("commands: shortcuts allow only the quick-control commands", function()
-  for _, name in ipairs({ "status", "help", "clear" }) do
+  for _, name in ipairs({ "status", "archive", "help", "clear" }) do
     is_true(Commands.SHORTCUTS[name], name)
   end
-  for _, name in ipairs({ "diagnostic", "identify", "ping", "uptime" }) do
+  for _, name in ipairs({ "diagnostic", "identify", "ping", "uptime", "read" }) do
     eq(Commands.SHORTCUTS[name], nil, name .. " has no quick control")
   end
-  eq(Commands.SHORTCUTS.archive, nil, "archive is not a shortcut yet")
+  for _, h in ipairs(definitions.hidden) do
+    eq(Commands.SHORTCUTS[h.name], nil, h.name .. " must not be a shortcut")
+  end
+end)
+
+-- ---------------------------------------------------------------- Archives
+
+local function discovered_ids(state)
+  local out = {}
+  for _, r in ipairs(Archives.list(state)) do out[#out + 1] = r.id end
+  return table.concat(out, ",")
+end
+
+test("archives: authored records validate, number at least eight, and mix open and locked", function()
+  is_true(#archiveRecords >= 8, "at least eight records")
+  local state = Archives.new(archiveRecords)
+  local open = #Archives.list(state)
+  is_true(open >= 2, "some records readable at start")
+  is_true(open < #archiveRecords, "some records locked at start")
+end)
+
+test("archives: every locked record has exactly one unlock path and every unlock is valid", function()
+  local unlocks = {}
+  for _, m in ipairs(messages) do
+    if m.discovers then unlocks[m.discovers] = (unlocks[m.discovers] or 0) + 1 end
+  end
+  for _, h in ipairs(definitions.hidden) do
+    if h.unlocks then unlocks[h.unlocks] = (unlocks[h.unlocks] or 0) + 1 end
+  end
+  local ids = archive_ids()
+  for id in pairs(unlocks) do is_true(ids[id], "unlock targets unknown record " .. id) end
+  for _, r in ipairs(archiveRecords) do
+    if r.discovered then
+      eq(unlocks[r.id], nil, r.id .. " is open and must not also be an unlock target")
+    else
+      eq(unlocks[r.id], 1, r.id .. " must have exactly one unlock path")
+    end
+  end
+end)
+
+test("archives: validation rejects bad ids, classes, integrity, and body text", function()
+  local function rejects(record, what)
+    local ok = pcall(Archives.validate, { record })
+    eq(ok, false, what)
+  end
+  local base = { id = "ARC-001", title = "T", class = "PUBLIC", origin = "O", integrity = 50, discovered = true, body = { "x" } }
+  local function with(field, value)
+    local r = {}
+    for k, v in pairs(base) do r[k] = v end
+    r[field] = value
+    return r
+  end
+  rejects(with("id", "ARC-1"), "short id")
+  rejects(with("class", "SECRET"), "unknown class")
+  rejects(with("integrity", 101), "integrity range")
+  rejects(with("integrity", 50.5), "integrity integer")
+  rejects(with("discovered", "yes"), "discovered type")
+  rejects(with("body", {}), "empty body")
+  rejects(with("body", { "has # char" }), "hash in body")
+  rejects(with("title", string.rep("x", 31)), "long title")
+  local ok = pcall(Archives.validate, { base, with("id", "ARC-001") })
+  eq(ok, false, "duplicate id")
+end)
+
+test("archives: identifiers normalize from several typed forms", function()
+  eq(Archives.normalize_id("ARC-004"), "ARC-004", "canonical")
+  eq(Archives.normalize_id("arc-004"), "ARC-004", "lowercase")
+  eq(Archives.normalize_id("arc 4"), "ARC-004", "space and short number")
+  eq(Archives.normalize_id("004"), "ARC-004", "digits only")
+  eq(Archives.normalize_id("4"), "ARC-004", "single digit")
+  eq(Archives.normalize_id("ARC-1000"), nil, "too large")
+  eq(Archives.normalize_id("record"), nil, "not an id")
+  eq(Archives.normalize_id(""), nil, "empty")
+end)
+
+test("archives: read distinguishes invalid, unknown, locked, and discovered", function()
+  local state = Archives.new(archiveRecords)
+  local r, why = Archives.read(state, "bogus")
+  eq(r, nil, "invalid record"); eq(why, "invalid", "invalid reason")
+  r, why = Archives.read(state, "ARC-999")
+  eq(r, nil, "unknown record"); eq(why, "unknown", "unknown reason")
+  r, why = Archives.read(state, "ARC-008")
+  eq(r, nil, "locked record"); eq(why, "locked", "locked reason")
+  r = Archives.read(state, "arc-001")
+  eq(r and r.id, "ARC-001", "open record")
+end)
+
+test("archives: discover reports new, repeat, and unknown and updates the list", function()
+  local state = Archives.new(archiveRecords)
+  local before = discovered_ids(state)
+  eq(Archives.discover(state, "ARC-008"), true, "first discovery")
+  eq(Archives.discover(state, "ARC-008"), false, "repeat discovery")
+  eq(Archives.discover(state, "ARC-999"), nil, "unknown id")
+  is_true(discovered_ids(state) ~= before, "list changed")
+  is_true(discovered_ids(state):find("ARC-008", 1, true) ~= nil, "list contains new record")
+  is_true(Archives.is_discovered(state, "ARC-008"), "is_discovered")
+end)
+
+test("archives: rendered index and record lines fit the buffer text column", function()
+  local state = Archives.new(archiveRecords)
+  for _, r in ipairs(archiveRecords) do Archives.discover(state, r.id) end
+  local index = Archives.render_index(state)
+  eq(index[1].text, "---[ RECOVERED ARCHIVES ]" .. string.rep("-", Archives.TEXT_WIDTH - 25), "index rule width")
+  eq(#index, 2 + #archiveRecords + 1, "index rows")
+  is_true(index[2].text:find("^ID       CLASS      TITLE") ~= nil, "index header")
+  for _, line in ipairs(index) do
+    is_true(#line.text <= Archives.TEXT_WIDTH, "index line fits: " .. line.text)
+  end
+  for _, r in ipairs(archiveRecords) do
+    local header, body = Archives.render_record(r)
+    eq(#header[1].text, Archives.TEXT_WIDTH, r.id .. " box width")
+    eq(#header[5].text, Archives.TEXT_WIDTH, r.id .. " begin rule width")
+    is_true(header[1].text:find("ARCHIVE RECORD: " .. r.id, 1, true) ~= nil, r.id .. " box title")
+    eq(header[4].text, string.format("INTEGRITY: %d%%", r.integrity), r.id .. " integrity")
+    local last = body[#body]
+    if r.integrity < Archives.COMPROMISED_BELOW then
+      eq(last.category, "WRN", r.id .. " compromised warning")
+      eq(body[#body - 1].text:sub(1, 19), "---[ END RECORD ]--", r.id .. " end rule before warning")
+    else
+      eq(last.text:sub(1, 19), "---[ END RECORD ]--", r.id .. " end rule last")
+    end
+    for _, line in ipairs(header) do
+      is_true(#line.text <= Archives.TEXT_WIDTH, r.id .. " header fits")
+    end
+    -- Body paragraphs wrap on display; check the wrap produces no overflow.
+    for _, line in ipairs(body) do
+      for _, part in ipairs(Presentation.wrap(line.text, Archives.TEXT_WIDTH)) do
+        is_true(#part <= Archives.TEXT_WIDTH, r.id .. " body wraps")
+      end
+    end
+  end
+end)
+
+test("archives: empty index says so", function()
+  local state = Archives.new({ { id = "ARC-001", title = "T", class = "PUBLIC", origin = "O", integrity = 90, discovered = false, body = { "x" } } })
+  local index = Archives.render_index(state)
+  eq(#index, 2, "rule plus notice")
+  eq(index[2].text, "NO RECORDS RECOVERED.", "notice")
+end)
+
+-- ---------------------------------------------------------------- Archive and hidden commands
+
+test("commands: archive lists only discovered records and prompts for read", function()
+  local ctx = ctx_for(HEALTHY)
+  local result = Commands.submit("archive", ctx)
+  eq(result.echo, "archive", "echo")
+  local joined = texts(result.lines)
+  is_true(joined:find("RECOVERED ARCHIVES", 1, true) ~= nil, "heading")
+  is_true(joined:find("ARC-001", 1, true) ~= nil, "open record listed")
+  is_true(joined:find("ARC-008", 1, true) == nil, "locked record not listed")
+  is_true(joined:find("Use READ <ID> to retrieve a record.", 1, true) ~= nil, "prompt")
+end)
+
+test("commands: read without an id, with a bad id, and with a locked id gives readable errors", function()
+  local ctx = ctx_for(HEALTHY)
+  local result = Commands.submit("read", ctx)
+  eq(result.lines[1].category, "ERR", "missing id category")
+  eq(result.lines[1].text, "RECORD IDENTIFIER REQUIRED. USE READ <ID>.", "missing id")
+  result = Commands.submit("read nonsense", ctx)
+  eq(result.lines[1].text, "INVALID RECORD IDENTIFIER: NONSENSE.", "invalid id")
+  result = Commands.submit("read ARC-999", ctx)
+  eq(result.lines[1].text, "NO RECORD ARC-999 IN ARCHIVE INDEX.", "unknown id")
+  result = Commands.submit("read ARC-008", ctx)
+  eq(result.lines[1].text, "RECORD ARC-008 NOT RECOVERED. ACCESS DENIED.", "locked id")
+  eq(#result.pending, 0, "locked record streams nothing")
+end)
+
+test("commands: read streams a discovered record with the header first", function()
+  local ctx = ctx_for(HEALTHY)
+  local result = Commands.submit("Read arc-001", ctx)
+  eq(result.echo, "read arc-001", "echo keeps argument case")
+  eq(#result.lines, 5, "header shown at once")
+  is_true(result.lines[1].text:find("ARCHIVE RECORD: ARC-001", 1, true) ~= nil, "box")
+  eq(result.lines[2].text, "CLASSIFICATION: PUBLIC", "class")
+  is_true(#result.pending >= 2, "body streamed")
+  eq(result.pending[1].delay, 1, "first body delay")
+  for i = 2, #result.pending do
+    is_true(result.pending[i].delay > result.pending[i - 1].delay, "delay order at " .. i)
+  end
+  is_true(result.pending[#result.pending].text:find("END RECORD", 1, true) ~= nil, "ends with rule")
+end)
+
+test("commands: a compromised record ends with a warning", function()
+  local ctx = ctx_for(HEALTHY)
+  Archives.discover(ctx.archives, "ARC-008")
+  local result = Commands.submit("read 8", ctx)
+  local last = result.pending[#result.pending]
+  eq(last.category, "WRN", "warning category")
+  eq(last.text, "WARNING: Record integrity compromised.", "warning text")
+end)
+
+test("commands: hidden commands run, unlock their record once, and are then readable", function()
+  local ctx = ctx_for(HEALTHY)
+  local result = Commands.submit("recall", ctx)
+  eq(result.echo, "recall", "echo")
+  eq(result.lines[1].text, "MANUAL RECALL INITIATED.", "authored first line")
+  eq(result.lines[#result.lines].text, "RECORD ARC-008 RECOVERED. USE READ ARC-008.", "unlock notice")
+  is_true(Archives.is_discovered(ctx.archives, "ARC-008"), "record unlocked")
+  result = Commands.submit("RECALL", ctx)
+  eq(result.lines[#result.lines].text, "RECORD ARC-008 ALREADY INDEXED.", "repeat notice")
+  result = Commands.submit("read ARC-008", ctx)
+  eq(#result.lines, 5, "record now readable")
+end)
+
+test("commands: hidden command arguments match by value and fall back with substitution", function()
+  local ctx = ctx_for(HEALTHY)
+  local result = Commands.submit("sector 14", ctx)
+  is_true(Archives.is_discovered(ctx.archives, "ARC-006"), "14 matches 014")
+  eq(result.lines[1].text, "POLLING SECTOR 014...", "authored line")
+  result = Commands.submit("sector 022", ctx)
+  eq(result.lines[1].text, "POLLING SECTOR 022...", "argument substituted")
+  eq(result.lines[2].text, "Sector 022: no anomaly logged.", "fallback text")
+  eq(result.lines[#result.lines].text, "Sector 022: no anomaly logged.", "no unlock notice on fallback")
+  result = Commands.submit("sector", ctx)
+  eq(result.lines[1].category, "ERR", "missing argument category")
+  eq(result.lines[1].text, "SECTOR REQUIRES AN ARGUMENT.", "missing argument")
+end)
+
+test("commands: every hidden command is clued in a transmission or archive and unlocks via dispatch", function()
+  local corpus = {}
+  for _, m in ipairs(messages) do corpus[#corpus + 1] = m.text:lower() end
+  for _, r in ipairs(archiveRecords) do
+    for _, p in ipairs(r.body) do corpus[#corpus + 1] = p:lower() end
+  end
+  local text = table.concat(corpus, "\n")
+  local seen = {}
+  local count = 0
+  for _, h in ipairs(definitions.hidden) do
+    if not seen[h.name] then
+      seen[h.name] = true
+      count = count + 1
+      is_true(text:find(h.name, 1, true) ~= nil, h.name .. " needs a clue in authored content")
+    end
+    if h.unlocks then
+      local ctx = ctx_for(HEALTHY)
+      local input = h.arg and (h.name .. " " .. h.arg) or h.name
+      Commands.submit(input, ctx)
+      is_true(Archives.is_discovered(ctx.archives, h.unlocks), input .. " unlocks " .. h.unlocks)
+    end
+  end
+  is_true(count >= 3, "at least three hidden commands")
+end)
+
+test("commands: definitions reject collisions with documented handlers and unknown unlocks", function()
+  local ids = archive_ids()
+  local ok = pcall(Commands.validate_definitions, {
+    documented = definitions.documented,
+    hidden = { { name = "help", lines = { { "SYS", "x" } } } },
+  }, ids)
+  eq(ok, false, "hidden must not shadow documented")
+  ok = pcall(Commands.validate_definitions, {
+    documented = definitions.documented,
+    hidden = { { name = "ghost", lines = { { "SYS", "x" } }, unlocks = "ARC-999" } },
+  }, ids)
+  eq(ok, false, "unknown unlock rejected")
+  ok = pcall(Commands.validate_definitions, {
+    documented = { { name = "nosuch", summary = "x" } },
+    hidden = {},
+  }, ids)
+  eq(ok, false, "documented command without handler rejected")
+end)
+
+test("transmissions: library has at least 60 messages and discovery entries are rare", function()
+  is_true(#messages >= 60, "at least 60 messages")
+  Transmissions.validate(messages)
+  for _, m in ipairs(messages) do
+    if m.discovers then
+      is_true(m.oneTime == true, m.id .. " discovery message must be one-time")
+      is_true(m.weight <= 1, m.id .. " discovery message must have weight 1")
+    end
+  end
+  local bad = { { id = "x", text = "t", category = "SYS", weight = 1, discovers = "nope" } }
+  eq(pcall(Transmissions.validate, bad), false, "discovers must look like an archive id")
+end)
+
+test("transmissions: a recorded discovery message carries its archive id into history", function()
+  local state = Transmissions.new(tx_config(), messages, lcg(7), 0)
+  local target
+  for _, m in ipairs(messages) do
+    if m.discovers then target = m break end
+  end
+  Transmissions.record(state, target, 10)
+  eq(state.history[1].discovers, target.discovers, "history entry carries discovers")
 end)
 
 -- ---------------------------------------------------------------- report

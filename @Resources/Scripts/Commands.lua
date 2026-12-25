@@ -1,6 +1,10 @@
--- Command interface: input validation, parsing, the documented command registry, and
--- timed output for nonblocking commands. Pure logic: no Rainmeter calls. Typed text is
--- only compared with registry names and echoed as plain text. It is never evaluated.
+-- Command interface: input validation, parsing, the command registry, and timed output
+-- for nonblocking commands. Pure logic: no Rainmeter calls. Typed text is only compared
+-- with registry names and echoed as plain text. It is never evaluated.
+--
+-- Commands.configure(definitions, Archives) must run once before submit. definitions is
+-- Data/CommandDefinitions.lua; Archives is Scripts/Archives.lua. Hidden commands come
+-- entirely from the definitions and run through the same dispatcher as documented ones.
 
 local Commands = {}
 
@@ -10,9 +14,9 @@ Commands.MAX_INPUT = 40
 -- # [ ] $ quotes or control characters never reaches a Rainmeter bang or the display.
 local ALLOWED_PATTERN = "^[%w %-%._:/]*$"
 
--- Commands that the quick-control shortcuts may run. Matches the [STATUS] [HELP] [CLEAR]
--- controls; archive is added in Phase 4.
-Commands.SHORTCUTS = { status = true, help = true, clear = true }
+-- Commands that the quick-control shortcuts may run. Matches the [STATUS] [ARCHIVE]
+-- [HELP] [CLEAR] controls.
+Commands.SHORTCUTS = { status = true, archive = true, help = true, clear = true }
 
 -- Labels for telemetry values, in the same order as the coordinator's metrics.
 Commands.STATUS_LABELS = {
@@ -103,17 +107,10 @@ function Commands.take_due(pending, now)
   return ready, remaining
 end
 
--- Documented commands, in help order. Hidden commands are added to HANDLERS only, so
--- they never appear in this list.
-local DOCUMENTED = {
-  { name = "help", summary = "Show documented commands." },
-  { name = "status", summary = "Show subsystem integrity." },
-  { name = "diagnostic", summary = "Run a fictional system scan." },
-  { name = "identify", summary = "Request an identification response." },
-  { name = "ping", summary = "Test the connection." },
-  { name = "uptime", summary = "Show time since activation." },
-  { name = "clear", summary = "Clear the transmission buffer." },
-}
+-- Documented commands in help order and hidden command entries, both set by configure.
+local DOCUMENTED = {}
+local HIDDEN = {}
+local Archives = nil
 
 -- Each handler receives ctx and the arguments string. It returns a result table with
 -- optional fields: lines (array of { category, text }), clear (boolean), and
@@ -205,8 +202,143 @@ HANDLERS.clear = function()
   return { clear = true, lines = { sys("BUFFER CLEARED.") } }
 end
 
+local function mem(text) return { category = "MEM", text = text } end
+
+HANDLERS.archive = function(ctx)
+  return { lines = Archives.render_index(ctx.archives) }
+end
+
+-- READ <id>: header at once, body streamed one line per STEP so the record scrolls
+-- through the buffer at reading pace.
+HANDLERS.read = function(ctx, args)
+  if args == "" then
+    return { lines = { err("RECORD IDENTIFIER REQUIRED. USE READ <ID>.") } }
+  end
+  local record, reason = Archives.read(ctx.archives, args)
+  if not record then
+    local shown = Commands.sanitize_display(args):upper()
+    if reason == "invalid" then
+      return { lines = { err("INVALID RECORD IDENTIFIER: " .. shown .. ".") } }
+    elseif reason == "unknown" then
+      return { lines = { err("NO RECORD " .. shown .. " IN ARCHIVE INDEX.") } }
+    end
+    return { lines = { err("RECORD " .. shown .. " NOT RECOVERED. ACCESS DENIED.") } }
+  end
+  local header, body = Archives.render_record(record)
+  local pending = {}
+  for i, line in ipairs(body) do
+    pending[#pending + 1] = { delay = i * STEP, category = line.category, text = line.text }
+  end
+  return { lines = header, pending = pending }
+end
+
+-- Finds the hidden entry for a name and argument: an exact arg match first, then the
+-- fallback without arg. Numeric args compare by value so "14" matches "014".
+local function match_hidden(name, args)
+  local fallback = nil
+  for _, entry in ipairs(HIDDEN) do
+    if entry.name == name then
+      if entry.arg == nil then
+        fallback = fallback or entry
+      elseif entry.arg:upper() == args:upper()
+        or (tonumber(entry.arg) ~= nil and tonumber(entry.arg) == tonumber(args)) then
+        return entry
+      end
+    end
+  end
+  return fallback
+end
+
+-- Runs a hidden entry: authored lines with {arg} filled in, then an unlock notice.
+local function run_hidden(entry, ctx, args)
+  if entry.requiresArg and args == "" then
+    return { lines = { err(entry.name:upper() .. " REQUIRES AN ARGUMENT.") } }
+  end
+  local shown = Commands.sanitize_display(args):upper()
+  local lines = {}
+  for _, pair in ipairs(entry.lines) do
+    local text = pair[2]:gsub("{arg}", function() return shown end)
+    lines[#lines + 1] = { category = pair[1], text = text }
+  end
+  if entry.unlocks then
+    local fresh = Archives.discover(ctx.archives, entry.unlocks)
+    if fresh then
+      lines[#lines + 1] = mem("RECORD " .. entry.unlocks .. " RECOVERED. USE READ " .. entry.unlocks .. ".")
+    elseif fresh == false then
+      lines[#lines + 1] = mem("RECORD " .. entry.unlocks .. " ALREADY INDEXED.")
+    end
+  end
+  return { lines = lines }
+end
+
+-- Checks the definitions file. Errors on the first problem.
+function Commands.validate_definitions(defs, archiveIds)
+  if type(defs) ~= "table" or type(defs.documented) ~= "table" or type(defs.hidden) ~= "table" then
+    error("definitions need documented and hidden arrays", 0)
+  end
+  local names = {}
+  for i, d in ipairs(defs.documented) do
+    if type(d.name) ~= "string" or not d.name:match("^%l+$") then
+      error("documented " .. i .. ": name must be lowercase letters", 0)
+    end
+    if names[d.name] then error(d.name .. ": duplicate documented command", 0) end
+    names[d.name] = "documented"
+    if not HANDLERS[d.name] then error(d.name .. ": no handler", 0) end
+    if type(d.summary) ~= "string" or d.summary == "" or #d.summary > 40 then
+      error(d.name .. ": summary must be 1-40 characters", 0)
+    end
+  end
+  for i, h in ipairs(defs.hidden) do
+    if type(h.name) ~= "string" or not h.name:match("^%l+$") then
+      error("hidden " .. i .. ": name must be lowercase letters", 0)
+    end
+    if names[h.name] == "documented" or HANDLERS[h.name] then
+      error(h.name .. ": hidden command collides with a documented command", 0)
+    end
+    names[h.name] = "hidden"
+    if h.arg ~= nil and (type(h.arg) ~= "string" or not h.arg:find(ALLOWED_PATTERN)) then
+      error(h.name .. ": arg must use the prompt character set", 0)
+    end
+    if type(h.lines) ~= "table" or #h.lines == 0 then error(h.name .. ": lines required", 0) end
+    for j, pair in ipairs(h.lines) do
+      if type(pair[1]) ~= "string" or type(pair[2]) ~= "string" or pair[2] == "" then
+        error(h.name .. ": line " .. j .. " must be { category, text }", 0)
+      end
+      if pair[2]:find("[^\32-\126]") or pair[2]:find("#", 1, true) then
+        error(h.name .. ": line " .. j .. " must be printable ASCII without '#'", 0)
+      end
+    end
+    if h.unlocks ~= nil then
+      if type(h.unlocks) ~= "string" or not h.unlocks:match("^ARC%-%d%d%d$") then
+        error(h.name .. ": unlocks must be an archive id", 0)
+      end
+      if archiveIds and not archiveIds[h.unlocks] then
+        error(h.name .. ": unlocks unknown archive " .. h.unlocks, 0)
+      end
+    end
+  end
+  return true
+end
+
+-- Installs the command definitions and the Archives module. archiveIds is an optional
+-- set of valid archive ids used to check hidden unlocks.
+function Commands.configure(defs, archivesModule, archiveIds)
+  Commands.validate_definitions(defs, archiveIds)
+  DOCUMENTED = defs.documented
+  HIDDEN = defs.hidden
+  Archives = archivesModule
+end
+
+-- Names listed by help, in order.
+function Commands.documented_names()
+  local out = {}
+  for i, d in ipairs(DOCUMENTED) do out[i] = d.name end
+  return out
+end
+
 -- Validates and runs one line of input. ctx supplies now, startedAt, metrics (array of
--- { value }), and statusOf(value) -> "healthy" | "degraded" | "critical".
+-- { value }), statusOf(value) -> "healthy" | "degraded" | "critical", and archives
+-- (state from Archives.new).
 -- Returns a result table:
 --   echo     normalized command text to show as a user entry, or nil for no echo
 --   lines    result entries { category, text }, in order
@@ -226,15 +358,21 @@ function Commands.submit(raw, ctx)
   local name, args = Commands.split(text)
   local echo = name
   if args ~= "" then echo = name .. " " .. args end
+  local result
   local handler = HANDLERS[name]
-  if not handler then
-    return {
-      echo = echo,
-      lines = { err("UNKNOWN COMMAND: " .. name:upper() .. ". TYPE HELP.") },
-      pending = {},
-    }
+  if handler then
+    result = handler(ctx, args)
+  else
+    local hidden = match_hidden(name, args)
+    if not hidden then
+      return {
+        echo = echo,
+        lines = { err("UNKNOWN COMMAND: " .. name:upper() .. ". TYPE HELP.") },
+        pending = {},
+      }
+    end
+    result = run_hidden(hidden, ctx, args)
   end
-  local result = handler(ctx, args)
   result.echo = echo
   result.lines = result.lines or {}
   result.pending = result.pending or {}
